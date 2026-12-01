@@ -10,6 +10,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   generateMessageIDV2,
   isJidBroadcast,
   isJidGroup,
@@ -130,6 +131,29 @@ const DELETE_RESEND_MAX = 20;
 /** Wait this long after rejecting a call before clearing its traces, so the call has ended everywhere. */
 const CALL_TRACE_DELAY_MS = 3_000;
 
+/**
+ * WhatsApp Web version to announce. WhatsApp refuses outdated ones (connection failure 405), and the
+ * Baileys project's published number can lag behind, so read the live one from web.whatsapp.com first.
+ */
+async function waVersion(): Promise<[number, number, number] | undefined> {
+  // Neither lookup may hold up the connection for long.
+  const within = <T,>(p: Promise<T>) =>
+    Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 10_000).unref?.())]);
+  try {
+    const live = await within(fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) }));
+    if (live.isLatest) return live.version as [number, number, number];
+  } catch {
+    /* try the next source */
+  }
+  try {
+    const published = await within(fetchLatestBaileysVersion());
+    if (published.isLatest) return published.version as [number, number, number];
+  } catch {
+    /* use the bundled default */
+  }
+  return undefined;
+}
+
 /** What one WhatsApp account (one linked phone number) needs: its own database, settings and auth keys. */
 export interface AccountContext {
   id: string;
@@ -238,12 +262,7 @@ export class WhatsAppManager {
     this.setState({ status: "connecting", qr: null, pairingCode: null, lastError: null });
     fs.mkdirSync(this.authDir, { recursive: true });
     const { state, saveCreds } = await multiFileAuthState(this.authDir);
-    let version: [number, number, number] | undefined;
-    try {
-      version = (await fetchLatestBaileysVersion()).version;
-    } catch {
-      /* use the bundled default */
-    }
+    const version = await waVersion();
 
     // WhatsApp currently rejects the "Desktop" companion identity (HTTP 428), so we link as a browser.
     // Older history can be pulled on demand from a chat ("Load older messages from phone").
