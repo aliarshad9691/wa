@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
-import { Ban, BellOff, Check, CheckCheck, Clock, EllipsisVertical, LoaderCircle, Pin, Search, Settings, Smartphone, WifiOff, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Ban, BellOff, Check, CheckCheck, Clock, EllipsisVertical, Eye, EyeOff, LoaderCircle, Pin, Search, Settings, Smartphone, WifiOff, X } from "lucide-react";
 import Avatar from "./Avatar";
 import type { ChatItem, Message, SessionUser, WAState } from "./types";
 import { chatListTime, previewText } from "./util";
@@ -41,6 +41,31 @@ export default function Sidebar({
   // Tell the app which hidden chats are on screen, so it can lock them again once they aren't.
   useEffect(() => onReveal(revealed), [revealed, onReveal]);
   useEffect(() => () => onReveal(null), [onReveal]);
+
+  // Read receipts switched from the list: shown until the chat list's value changes (saved, or changed elsewhere).
+  const [receipts, setReceipts] = useState<Record<string, { next: boolean; was: boolean }>>({});
+  const receiptsFor = (c: ChatItem) => {
+    const o = receipts[c.id];
+    return o && o.was === c.readReceipts ? o.next : c.readReceipts;
+  };
+  const toggleReceipts = useCallback(async (chat: ChatItem, next: boolean) => {
+    setReceipts((p) => ({ ...p, [chat.id]: { next, was: chat.readReceipts } }));
+    try {
+      const r = await fetch(`/api/chats/${encodeURIComponent(chat.id)}/receipts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // From the list the chat isn't open: blue ticks go out only once it is.
+        body: JSON.stringify({ enabled: next, sendNow: false }),
+      });
+      if (!r.ok) throw new Error();
+    } catch {
+      setReceipts((p) => {
+        const rest = { ...p };
+        delete rest[chat.id];
+        return rest;
+      });
+    }
+  }, []);
 
   const results = query.trim().length >= 2 && !revealed ? found : [];
   const chatName = useMemo(() => new Map([...chats, ...(revealed || [])].map((c) => [c.id, c.name])), [chats, revealed]);
@@ -206,7 +231,14 @@ export default function Sidebar({
               </div>
             )}
             {visible.map((c) => (
-              <ChatRow key={c.id} chat={c} active={c.id === activeId} onClick={() => onOpen(c.id)} />
+              <ChatRow
+                key={c.id}
+                chat={c}
+                active={c.id === activeId}
+                onClick={() => onOpen(c.id)}
+                receipts={receiptsFor(c)}
+                onToggleReceipts={(next) => void toggleReceipts(c, next)}
+              />
             ))}
             {results.length > 0 && (
               <>
@@ -256,12 +288,32 @@ function Ticks({ status }: { status: number }) {
   return <CheckCheck size={16} className={`shrink-0 ${status >= 4 ? "text-tick" : "text-muted"}`} />;
 }
 
-function ChatRow({ chat, active, onClick }: { chat: ChatItem; active: boolean; onClick: () => void }) {
+function ChatRow({
+  chat,
+  active,
+  onClick,
+  receipts,
+  onToggleReceipts,
+}: {
+  chat: ChatItem;
+  active: boolean;
+  onClick: () => void;
+  receipts: boolean;
+  onToggleReceipts: (next: boolean) => void;
+}) {
   const l = chat.last;
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
-      className={`group flex h-[72px] w-full items-center gap-3 pl-3 text-left ${active ? "bg-panel-active" : "hover:bg-panel-hover"}`}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      className={`group flex h-[72px] w-full cursor-pointer items-center gap-3 pl-3 text-left ${active ? "bg-panel-active" : "hover:bg-panel-hover"}`}
     >
       <Avatar id={chat.id} isGroup={chat.isGroup} />
       <div className="flex h-full min-w-0 flex-1 flex-col justify-center border-b border-line pr-4">
@@ -286,6 +338,25 @@ function ChatRow({ chat, active, onClick }: { chat: ChatItem; active: boolean; o
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={receipts}
+              aria-label={`Read receipts for ${chat.name}`}
+              title={
+                receipts
+                  ? "Read receipts ON: opening this chat turns the sender's ticks blue. Tap to turn off."
+                  : "Read receipts OFF: the sender keeps seeing grey ticks. Tap to turn on."
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleReceipts(!receipts);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              className={`-my-2 rounded-full p-2 ${receipts ? "text-tick" : "text-muted/70 hover:bg-black/5 dark:hover:bg-white/5"}`}
+            >
+              {receipts ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
             {chat.muted && <BellOff size={15} className="text-muted" />}
             {chat.pinned && <Pin size={15} className="rotate-45 text-muted" />}
             {chat.unread > 0 && (
@@ -296,7 +367,7 @@ function ChatRow({ chat, active, onClick }: { chat: ChatItem; active: boolean; o
           </span>
         </div>
       </div>
-    </button>
+    </div>
   );
 }
 

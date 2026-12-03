@@ -1174,10 +1174,11 @@ export class WhatsAppManager {
   }
 
   /** Per-chat read receipts switch (Chat header). Turning it on sends receipts for the open chat now. */
-  async setReadReceipts(chatId: string, on: boolean) {
+  /** `sendNow: false` (switched from the chat list) waits until the chat is opened to send blue ticks. */
+  async setReadReceipts(chatId: string, on: boolean, sendNow = true) {
     this.repo.setReadReceipts(chatId, on);
     this.markChatsDirty();
-    if (on) await this.sendReadReceipts(chatId);
+    if (on && sendNow) await this.sendReadReceipts(chatId);
   }
 
   private async sendReadReceipts(chatId: string) {
