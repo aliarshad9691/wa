@@ -25,7 +25,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const file = form.get("file");
 
     // The secret code is never sent to WhatsApp (not even as a caption). In a hidden chat it
-    // shows that chat's full history instead, including messages hidden after being viewed.
+    // shows that chat's messages, which are hidden until then.
     if (isSecret(text)) {
       if (!acct.repo.isHiddenChat(chatId) || !user.email) return NextResponse.json({ secret: true });
       const res = NextResponse.json({ secret: true, revealed: true });

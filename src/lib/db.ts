@@ -178,6 +178,7 @@ export function openDb(dir: string): Database.Database {
   addColumn("messages", "viewed_at", "INTEGER"); // unix s, first time shown on screen in the app
   addColumn("chats", "read_receipts", "INTEGER NOT NULL DEFAULT 0");
   addColumn("chats", "receipts_ts", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("filtered_numbers", "block_calls", "INTEGER NOT NULL DEFAULT 1"); // reject their calls (the original behaviour)
   return db;
 }
 

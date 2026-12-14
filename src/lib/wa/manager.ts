@@ -188,6 +188,8 @@ export class WhatsAppManager {
   private wantPairingFor: string | null = null;
   /** Filtered phone-number JID -> when it was added (unix seconds). Only later messages are removed. */
   private filtered: Map<string, number>;
+  /** Filtered numbers whose calls are rejected automatically. */
+  private blockCalls: Set<string>;
   private autoRemoved = new Set<string>();
   /** Ids of messages sent from this app (not the phone); only these of my own messages are auto-removed. */
   private sentHere = new Set<string>();
@@ -204,7 +206,9 @@ export class WhatsAppManager {
     this.authDir = path.join(ctx.dir, "wa-auth");
     this.log = logger.child({ account: ctx.id });
     this.bus.setMaxListeners(100);
-    this.filtered = new Map(this.repo.listFiltered().map((f) => [f.pn, f.created_at]));
+    this.filtered = new Map();
+    this.blockCalls = new Set();
+    this.loadFiltered();
     this.state = {
       status: "disconnected",
       qr: null,
@@ -771,8 +775,14 @@ export class WhatsAppManager {
 
   /* ------------------------------------------------- filtered numbers */
 
+  private loadFiltered() {
+    const list = this.repo.listFiltered();
+    this.filtered = new Map(list.map((f) => [f.pn, f.created_at]));
+    this.blockCalls = new Set(list.filter((f) => f.block_calls).map((f) => f.pn));
+  }
+
   reloadFiltered() {
-    this.filtered = new Map(this.repo.listFiltered().map((f) => [f.pn, f.created_at]));
+    this.loadFiltered();
     this.markChatsDirty(); // filtered chats are hidden from the sidebar
   }
 
@@ -800,9 +810,9 @@ export class WhatsAppManager {
   }
 
   private async maybeRejectCall(sock: WASocket, c: { id: string; from: string; callerPn?: string; isVideo?: boolean; date: Date; chatId: string }) {
-    if (!this.filtered.size || this.rejectedCalls.has(c.id)) return;
+    if (!this.blockCalls.size || this.rejectedCalls.has(c.id)) return;
     const pn = await this.toPn(c.from, c.callerPn);
-    if (!pn || !this.filtered.has(pn)) return;
+    if (!pn || !this.blockCalls.has(pn)) return;
     console.info(`[${this.id}] [filter] rejecting call`, { status: "offer", video: Boolean(c.isVideo) });
     this.rejectedCalls.add(c.id);
     try {

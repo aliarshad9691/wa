@@ -42,8 +42,8 @@ export function isSecret(text: string) {
 }
 
 /*
- * Full history of one hidden chat: typing the secret into that chat's message box shows the
- * messages that were hidden after being viewed, until the chat is closed or the page reloads.
+ * Messages of one hidden chat: they are shown only after the secret is typed into that chat's
+ * message box, until the chat is closed, the page reloads, or it sits idle for 30 seconds.
  */
 const HISTORY = (prod ? "__Host-" : "") + "wamirror.history";
 const HISTORY_TTL_S = 30 * 60;

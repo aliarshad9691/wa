@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCheck, ChevronDown, LoaderCircle, Search, X } from "lucide-react";
 import Avatar from "./Avatar";
 import MessageBubble from "./MessageBubble";
@@ -10,6 +10,9 @@ import { dayLabel, phoneOf, startOfDay } from "./util";
 import type { FocusTarget } from "./ChatApp";
 
 const PAGE = 50;
+/** Hidden chats: shown messages are hidden again after this long without activity on the page. */
+const IDLE_LOCK_MS = 30_000;
+const NO_MESSAGES: Message[] = [];
 
 export default function ChatPane({
   chatId,
@@ -29,11 +32,10 @@ export default function ChatPane({
   onRead: () => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
-  // Hidden chats only: seconds after first view when a message stops being shown (null = never).
-  const [viewTtl, setViewTtl] = useState<number | null>(null);
-  // Hidden chats: the secret was typed into this chat's message box, so show its full history.
+  // A filtered number's chat: its messages are shown only after the secret is typed in it.
+  const [hiddenChat, setHiddenChat] = useState(false);
+  // Hidden chats: the secret was typed into this chat's message box, so show its messages.
   const [revealAll, setRevealAll] = useState(false);
-  const [nowS, setNowS] = useState(() => Date.now() / 1000);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
   const [atLatest, setAtLatest] = useState(true);
@@ -143,8 +145,8 @@ export default function ChatPane({
         }
         return { messages: [], hasMore: false };
       }
-      const d = (await r.json()) as { messages: Message[]; hasMore: boolean; disappearAfterViewS?: number | null; revealAll?: boolean };
-      setViewTtl(d.disappearAfterViewS ?? null);
+      const d = (await r.json()) as { messages: Message[]; hasMore: boolean; hidden?: boolean; revealAll?: boolean };
+      setHiddenChat(Boolean(d.hidden));
       setRevealAll(Boolean(d.revealAll));
       return d;
     },
@@ -413,78 +415,43 @@ export default function ChatPane({
     [chatId],
   );
 
-  // Hidden chats: messages disappear (from view only) viewTtl seconds after they were first seen.
-  const shown = useMemo(
-    () => (viewTtl == null || revealAll ? messages : messages.filter((m) => m.viewedAt == null || m.viewedAt + viewTtl > nowS)),
-    [messages, viewTtl, nowS, revealAll],
-  );
-  // The full history is shown only until this chat is closed.
+  // Hidden chats show nothing until the secret is typed into the message box (the server enforces it too).
+  const locked = hiddenChat && !revealAll;
+  const shown = locked ? NO_MESSAGES : messages;
+  // Once shown, they stay only until this chat is closed or the page sits idle for IDLE_LOCK_MS.
   const revealRef = useRef(false);
   revealRef.current = revealAll;
   useEffect(() => () => void (revealRef.current && fetch("/api/chats/hidden?scope=history", { method: "DELETE" }).catch(() => {})), []);
-  useEffect(() => {
-    if (viewTtl == null || revealAll) return;
-    const next = Math.min(...messages.filter((m) => m.viewedAt != null).map((m) => m.viewedAt! + viewTtl).filter((t) => t > nowS));
-    if (!Number.isFinite(next)) return;
-    const t = setTimeout(() => setNowS(Date.now() / 1000), Math.max(250, (next - Date.now() / 1000) * 1000 + 50));
-    return () => clearTimeout(t);
-  }, [messages, viewTtl, nowS, revealAll]);
-
-  // ...and "seen" means on screen (in the middle part of the list) while the page is visible.
-  useEffect(() => {
-    const root = scroller.current;
-    if (viewTtl == null || !root) return;
-    // System lines (e.g. "call rejected automatically") disappear after being seen, like messages.
-    const unseen = new Set(shown.filter((m) => m.viewedAt == null).map((m) => m.id));
-    if (!unseen.size) return;
-    const onScreen = new Set<string>();
-    const queue = new Set<string>();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = async () => {
-      timer = null;
-      const ids = [...queue];
-      queue.clear();
-      if (!ids.length) return;
-      const r = await fetch(`/api/chats/${encodeURIComponent(chatId)}/viewed`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids }),
-      }).catch(() => null);
-      if (!r?.ok) return ids.forEach((id) => unseen.add(id)); // try again on the next sighting
-      const { viewed } = (await r.json()) as { viewed: Record<string, number> };
-      setMessages((prev) => prev.map((m) => (viewed[m.id] != null && m.viewedAt == null ? { ...m, viewedAt: viewed[m.id] } : m)));
+  const lock = useCallback(() => {
+    const hide = () => {
+      setRevealAll(false);
+      setMessages([]);
+      setHasMore(false);
     };
-    const enqueue = (id: string) => {
-      if (!unseen.delete(id)) return;
-      queue.add(id);
-      timer ??= setTimeout(flush, 800);
+    hide();
+    // Again once the server has dropped the unlock, in case a reload raced with it.
+    void fetch("/api/chats/hidden?scope=history", { method: "DELETE" }).then(hide, () => {});
+  }, []);
+  useEffect(() => {
+    if (!hiddenChat || !revealAll) return;
+    let last = Date.now();
+    const active = () => {
+      last = Date.now();
     };
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const id = (e.target as HTMLElement).id.slice(4);
-          if (e.isIntersecting) onScreen.add(id);
-          else onScreen.delete(id);
-        }
-        if (document.visibilityState === "visible") onScreen.forEach(enqueue);
-      },
-      { root, rootMargin: "-15% 0px -15% 0px" },
-    );
-    for (const id of unseen) {
-      const el = document.getElementById(`msg-${id}`);
-      if (el) io.observe(el);
-    }
-    const onVisible = () => document.visibilityState === "visible" && onScreen.forEach(enqueue);
-    document.addEventListener("visibilitychange", onVisible);
+    const check = () => {
+      if (Date.now() - last >= IDLE_LOCK_MS) lock();
+    };
+    const onVisibility = () => document.visibilityState === "visible" && check();
+    const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"] as const;
+    for (const e of events) window.addEventListener(e, active, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    const t = setInterval(check, 1000);
     return () => {
-      io.disconnect();
-      document.removeEventListener("visibilitychange", onVisible);
-      if (timer) {
-        clearTimeout(timer);
-        void flush();
-      }
+      for (const e of events) window.removeEventListener(e, active, { capture: true });
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(t);
     };
-  }, [shown, viewTtl, chatId]);
+  }, [hiddenChat, revealAll, lock]);
 
   const deletedCount = messages.filter((m) => m.isDeleted).length;
   const name = chat?.name || phoneOf(chatId);
@@ -563,15 +530,15 @@ export default function ChatPane({
                     {askingPhone ? "Requesting older messages from phone…" : "Load older messages from phone"}
                   </button>
                 )}
-                {(onlyDeleted || viewTtl == null || revealAll || !shown.length) && (
+                {(onlyDeleted || !hiddenChat || revealAll || !shown.length) && (
                   <span className="rounded-lg bg-[#ffeecd] px-3 py-1.5 text-center text-[12.5px] text-[#54656f] dark:bg-[#182229] dark:text-[#ffd279]">
                     {onlyDeleted
                       ? deletedCount
                         ? "Showing only messages that were deleted on WhatsApp."
                         : "No deleted messages in this chat."
-                      : viewTtl != null && revealAll
-                        ? "Showing the full history, including hidden messages. They are hidden again when you close this chat."
-                        : viewTtl != null
+                      : hiddenChat && revealAll
+                        ? "Showing all messages. They are hidden again when you close this chat or after 30 seconds without activity."
+                        : hiddenChat
                           ? "No new messages."
                           : "Messages are archived on your server. Deleted messages stay visible and are highlighted."}
                   </span>
@@ -635,11 +602,13 @@ export default function ChatPane({
           if (r.secret) {
             // Never sent. In a hidden chat it shows the full history.
             setReplyTo(null);
-            setToast(r.revealed ? "Showing the full chat history" : "Not sent");
+            setToast(r.revealed ? "Showing the messages" : "Not sent");
             setTimeout(() => setToast(null), 3000);
             if (r.revealed) {
               setOnlyDeleted(false);
               void loadLatest();
+              // Opening a hidden chat didn't count as reading it; now it does.
+              void fetch(`/api/chats/${encodeURIComponent(chatId)}/read`, { method: "POST" }).then(onRead);
             }
             return;
           }

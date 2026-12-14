@@ -3,7 +3,6 @@ import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { requireChat } from "@/lib/session";
 import { hasHistory } from "@/lib/hidden";
-import { viewExpired } from "@/lib/wa/repo";
 import { decodeParam } from "@/lib/params";
 import { localMediaPath, signedMediaUrl, usingS3 } from "@/lib/storage";
 
@@ -13,7 +12,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ chatId: 
   const { user, acct, deny } = await requireChat(decodeParam(p.chatId));
   if (deny) return deny;
   const row = acct.repo.getMessage(decodeParam(p.chatId), decodeParam(p.msgId));
-  if (row && viewExpired(row) && acct.repo.isHiddenChat(row.chat_id) && !(await hasHistory(user?.email, acct.id, row.chat_id))) return NextResponse.json({ error: "not found" }, { status: 404 });
+  // Hidden chats: media only while the chat's messages are shown (secret typed into it).
+  if (row && acct.repo.isHiddenChat(row.chat_id) && !(await hasHistory(user?.email, acct.id, row.chat_id))) return NextResponse.json({ error: "not found" }, { status: 404 });
   if (!row?.media_key || row.media_status !== "ready") {
     return NextResponse.json({ error: "media not available", status: row?.media_status }, { status: 404 });
   }

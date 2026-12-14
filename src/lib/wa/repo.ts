@@ -19,7 +19,7 @@ export interface ChatListItem {
   pinned: boolean;
   muted: boolean;
   readReceipts: boolean;
-  /** Hidden chats: has messages, but every one of them is hidden (seen over 5 minutes ago). */
+  /** Hidden chats: has messages, but they aren't shown until the code is typed in the chat. */
   lastHidden: boolean;
   last: {
     id: string;
@@ -34,18 +34,6 @@ export interface ChatListItem {
 
 /** Chat ids of filtered numbers (phone JIDs and any LIDs mapped to them). These chats are hidden. */
 const HIDDEN_SQL = `SELECT pn FROM filtered_numbers UNION SELECT l.lid FROM lid_map l JOIN filtered_numbers f ON f.pn = l.pn`;
-
-/**
- * Hidden chats: a message stops being shown this long after it was first on screen in the app.
- * It is only hidden from view; the row and its media stay in the database and storage.
- */
-export const HIDDEN_VIEW_TTL_S = Math.max(10, Number(process.env.HIDDEN_VIEW_TTL_S) || 5 * 60); // env override for tests
-/** SQL condition: message is still shown (never viewed, or viewed less than the TTL ago). */
-const STILL_SHOWN = `(viewed_at IS NULL OR viewed_at > unixepoch() - ${HIDDEN_VIEW_TTL_S})`;
-
-export function viewExpired(r: Pick<MessageRow, "viewed_at">) {
-  return r.viewed_at != null && r.viewed_at <= Date.now() / 1000 - HIDDEN_VIEW_TTL_S;
-}
 
 export interface MessageDTO {
   id: string;
@@ -87,6 +75,8 @@ export interface FilteredNumber {
   created_at: number;
   removed_count: number;
   calls_rejected: number;
+  /** 1: their calls are rejected automatically. */
+  block_calls: number;
 }
 
 /** "+971 50 123 4567" / "00971501234567" -> "971501234567@s.whatsapp.net" (or null if not a plausible number). */
@@ -235,21 +225,6 @@ export function createRepo(db: Database.Database, kv: Kv) {
     return c?.name || c?.notify || c?.verified_name || fallback || formatPhone(jid);
   }
 
-  /** Record the first time these messages were on screen. Returns id -> viewed_at for all of them. */
-  function markViewed(chatId: string, ids: string[]): Record<string, number> {
-    const out: Record<string, number> = {};
-    const set = db.prepare("UPDATE messages SET viewed_at = unixepoch() WHERE chat_id = ? AND id = ? AND viewed_at IS NULL");
-    const get = db.prepare<[string, string], { viewed_at: number | null }>("SELECT viewed_at FROM messages WHERE chat_id = ? AND id = ?");
-    db.transaction(() => {
-      for (const id of ids.slice(0, 200)) {
-        set.run(chatId, id);
-        const v = get.get(chatId, id)?.viewed_at;
-        if (v != null) out[id] = v;
-      }
-    })();
-    return out;
-  }
-
   /** True for a filtered number's chat (hidden unless the secret code is typed). */
   function isHiddenChat(chatId: string): boolean {
     return Boolean(db.prepare(`SELECT 1 FROM (${HIDDEN_SQL}) WHERE pn = ? LIMIT 1`).get(chatId));
@@ -257,17 +232,19 @@ export function createRepo(db: Database.Database, kv: Kv) {
 
   /**
    * Chats for the sidebar. Filtered numbers' chats are left out, unless `hidden` is true, which
-   * returns only those (shown when the secret search code is typed).
+   * returns only those (shown when the secret search code is typed). Hidden chats come without a
+   * last-message preview: their messages show only after the code is typed in the chat.
    */
   function listChats(opts: { hidden?: boolean } = {}): ChatListItem[] {
+    const lastMessage = opts.hidden
+      ? "0"
+      : "m.rowid = (SELECT rowid FROM messages WHERE chat_id = c.id AND type != 'system' ORDER BY ts DESC LIMIT 1)";
     const rows = db
       .prepare(
         `SELECT c.*, ${opts.hidden ? "EXISTS(SELECT 1 FROM messages x WHERE x.chat_id = c.id AND x.type != 'system')" : "0"} AS has_any, m.id AS m_id, m.from_me AS m_from_me, m.type AS m_type, m.text AS m_text, m.status AS m_status,
                 m.is_deleted AS m_deleted, m.sender_jid AS m_sender, m.sender_name AS m_sender_name, m.file_name AS m_file
          FROM chats c
-         LEFT JOIN messages m ON m.rowid = (
-           SELECT rowid FROM messages WHERE chat_id = c.id AND type != 'system'${opts.hidden ? ` AND ${STILL_SHOWN}` : ""} ORDER BY ts DESC LIMIT 1
-         )
+         LEFT JOIN messages m ON ${lastMessage}
          WHERE c.id NOT LIKE '%@broadcast' AND c.id NOT LIKE '%@newsletter'
            AND c.id ${opts.hidden ? "IN" : "NOT IN"} (${HIDDEN_SQL})
          ORDER BY c.pinned DESC, c.last_ts DESC`,
@@ -286,7 +263,7 @@ export function createRepo(db: Database.Database, kv: Kv) {
     })[];
     const now = Math.floor(Date.now() / 1000);
     return rows
-      // A hidden chat whose messages are all hidden still shows, so it's clear nothing is missing.
+      // Hidden chats with messages are listed even though no preview is shown.
       .filter((r) => r.m_id || r.name || r.has_any)
       .map((r) => ({
         id: r.id,
@@ -411,7 +388,7 @@ export function createRepo(db: Database.Database, kv: Kv) {
 
   function listMessages(
     chatId: string,
-    opts: { before?: number; after?: number; limit?: number; onlyDeleted?: boolean; hideViewed?: boolean } = {},
+    opts: { before?: number; after?: number; limit?: number; onlyDeleted?: boolean } = {},
   ) {
     const limit = Math.min(opts.limit || 50, 200);
     const where = ["chat_id = ?"];
@@ -425,7 +402,6 @@ export function createRepo(db: Database.Database, kv: Kv) {
       args.push(opts.after);
     }
     if (opts.onlyDeleted) where.push("is_deleted = 1");
-    if (opts.hideViewed) where.push(STILL_SHOWN);
     const asc = Boolean(opts.after && !opts.before);
     const rows = db
       .prepare(
@@ -502,11 +478,6 @@ export function createRepo(db: Database.Database, kv: Kv) {
         extra.revokedStub ? p.ts : null,
         extra.raw || null,
       );
-      // Hidden chats: my own messages (sent from the app or the phone) count as seen when sent,
-      // so they stop being shown HIDDEN_VIEW_TTL_S after sending. Kept in the DB like the rest.
-      if (p.from_me && isHiddenChat(chatId)) {
-        db.prepare("UPDATE messages SET viewed_at = unixepoch() WHERE chat_id = ? AND id = ? AND viewed_at IS NULL").run(chatId, p.id);
-      }
       return { row: getMessage(chatId, p.id)!, isNew: true };
     }
 
@@ -635,10 +606,15 @@ export function createRepo(db: Database.Database, kv: Kv) {
     return db.prepare("SELECT * FROM filtered_numbers ORDER BY created_at DESC").all() as FilteredNumber[];
   }
 
-  function addFiltered(pn: string, label: string | null) {
+  function addFiltered(pn: string, label: string | null, blockCalls = true) {
     db.prepare(
-      "INSERT INTO filtered_numbers(pn, label) VALUES(?, ?) ON CONFLICT(pn) DO UPDATE SET label = COALESCE(excluded.label, filtered_numbers.label)",
-    ).run(pn, label);
+      `INSERT INTO filtered_numbers(pn, label, block_calls) VALUES(?, ?, ?)
+       ON CONFLICT(pn) DO UPDATE SET label = COALESCE(excluded.label, filtered_numbers.label), block_calls = excluded.block_calls`,
+    ).run(pn, label, blockCalls ? 1 : 0);
+  }
+
+  function setFilteredBlockCalls(pn: string, on: boolean) {
+    return db.prepare("UPDATE filtered_numbers SET block_calls = ? WHERE pn = ?").run(on ? 1 : 0, pn).changes > 0;
   }
 
   function removeFiltered(pn: string) {
@@ -710,7 +686,6 @@ export function createRepo(db: Database.Database, kv: Kv) {
     upsertChatMeta,
     upsertContact,
     displayName,
-    markViewed,
     isHiddenChat,
     listChats,
     getChat,
@@ -733,6 +708,7 @@ export function createRepo(db: Database.Database, kv: Kv) {
     touchChat,
     listFiltered,
     addFiltered,
+    setFilteredBlockCalls,
     removeFiltered,
     bumpFiltered,
     lidForPn,
