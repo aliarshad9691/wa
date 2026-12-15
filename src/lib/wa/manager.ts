@@ -8,7 +8,6 @@ import QRCode from "qrcode";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
-  downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   generateMessageIDV2,
@@ -29,6 +28,7 @@ import makeWASocket, {
 import type Database from "better-sqlite3";
 import type { Kv, MessageRow } from "../db";
 import { extFromMime, putMedia } from "../storage";
+import { fetchMedia } from "./media-download";
 import { parseMessage } from "./parse";
 import type { Repo } from "./repo";
 
@@ -726,7 +726,7 @@ export class WhatsAppManager {
     try {
       let buffer: Buffer;
       try {
-        buffer = await withTimeout(downloadMediaMessage(msg, "buffer", {}), downloadTimeoutMs(row.media_size));
+        buffer = await withTimeout(fetchMedia(msg, downloadTimeoutMs(row.media_size)), downloadTimeoutMs(row.media_size));
       } catch (e) {
         // Expired CDN links answer 403/404/410. Baileys' own retry checks `error.status`, but its Boom
         // errors carry the code in `output.statusCode`, so we ask the phone to re-upload ourselves.
@@ -741,7 +741,7 @@ export class WhatsAppManager {
           chatId,
           id,
         );
-        buffer = await withTimeout(downloadMediaMessage(msg, "buffer", {}), downloadTimeoutMs(row.media_size));
+        buffer = await withTimeout(fetchMedia(msg, downloadTimeoutMs(row.media_size)), downloadTimeoutMs(row.media_size));
       }
       const mime = (row.media_mime || "application/octet-stream").split(";")[0];
       const key = this.mediaKey(row, mime);
