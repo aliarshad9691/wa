@@ -4,20 +4,40 @@ import { NextResponse } from "next/server";
 import { requireChat } from "@/lib/session";
 import { hasHistory } from "@/lib/hidden";
 import { decodeParam } from "@/lib/params";
+import { getPreview } from "@/lib/previews";
 import { localMediaPath, signedMediaUrl, usingS3 } from "@/lib/storage";
 
-/** Serves stored media: redirects to a short-lived S3 URL, or streams from local disk in dev. */
+/**
+ * Serves stored media: redirects to a short-lived S3 URL, or streams from local disk in dev.
+ * ?preview=1 on an image returns its small WebP copy from this server instead (chat bubbles).
+ */
 export async function GET(req: Request, { params }: { params: Promise<{ chatId: string; msgId: string }> }) {
   const p = await params;
   const { user, acct, deny } = await requireChat(decodeParam(p.chatId));
   if (deny) return deny;
   const row = acct.repo.getMessage(decodeParam(p.chatId), decodeParam(p.msgId));
   // Hidden chats: media only while the chat's messages are shown (secret typed into it).
-  if (row && acct.repo.isHiddenChat(row.chat_id) && !(await hasHistory(user?.email, acct.id, row.chat_id))) return NextResponse.json({ error: "not found" }, { status: 404 });
+  const hidden = Boolean(row && acct.repo.isHiddenChat(row.chat_id));
+  if (row && hidden && !(await hasHistory(user?.email, acct.id, row.chat_id))) return NextResponse.json({ error: "not found" }, { status: 404 });
   if (!row?.media_key || row.media_status !== "ready") {
     return NextResponse.json({ error: "media not available", status: row?.media_status }, { status: 404 });
   }
-  const download = new URL(req.url).searchParams.get("download") === "1";
+  const url = new URL(req.url);
+  if (url.searchParams.get("preview") === "1" && row.type === "image") {
+    const preview = await getPreview(acct.dir, row.media_key);
+    if (preview) {
+      return new NextResponse(new Uint8Array(preview), {
+        headers: {
+          "Content-Type": "image/webp",
+          "Content-Length": String(preview.length),
+          // Same URL, same bytes: the browser keeps it. Never for hidden chats.
+          "Cache-Control": hidden ? "no-store" : "private, max-age=31536000, immutable",
+        },
+      });
+    }
+    // Preview couldn't be made: fall through to the original.
+  }
+  const download = url.searchParams.get("download") === "1";
   const mime = row.media_mime?.split(";")[0] || "application/octet-stream";
   const fileName = row.file_name || row.media_key.split("/").pop()!;
 

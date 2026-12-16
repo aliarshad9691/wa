@@ -70,6 +70,15 @@ export async function putMedia(key: string, body: Buffer, contentType: string) {
   await fs.promises.writeFile(p, body);
 }
 
+/** The stored bytes of a media file. */
+export async function getMedia(key: string): Promise<Buffer> {
+  if (usingS3) {
+    const r = await client().send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    return Buffer.from(await r.Body!.transformToByteArray());
+  }
+  return fs.promises.readFile(safeLocalPath(key));
+}
+
 export async function deleteMedia(key: string) {
   if (usingS3) {
     await client().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));

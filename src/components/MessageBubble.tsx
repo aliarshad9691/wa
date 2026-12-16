@@ -364,8 +364,11 @@ function Body({ m, onRetry, onOpenMedia }: { m: Message; onRetry: (m: Message) =
       const size = boxSize(m);
       return (
         <div className="relative cursor-pointer overflow-hidden rounded-md bg-black/10" style={size} onClick={() => ready && onOpenMedia(m)}>
+          {/* WhatsApp's tiny thumbnail (already in the message) shows blurred until the image arrives */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          {ready ? <img src={mediaUrl(m.chatId, m.id)} alt="" className="h-full w-full object-cover" loading="lazy" /> : thumb && <img src={thumb} alt="" className="h-full w-full scale-110 object-cover blur-sm" />}
+          {thumb && <img src={thumb} alt="" className="absolute inset-0 h-full w-full scale-110 object-cover blur-sm" />}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {ready && <img src={mediaUrl(m.chatId, m.id, false, true)} alt="" className="relative h-full w-full object-cover" loading="lazy" />}
           {!ready && <MediaPlaceholder m={m} onRetry={onRetry} />}
         </div>
       );

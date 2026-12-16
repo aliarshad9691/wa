@@ -1,7 +1,9 @@
 import { withAccount } from "./account";
 
-export function mediaUrl(chatId: string, id: string, download = false) {
-  return withAccount(`/api/media/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}${download ? "?download=1" : ""}`);
+/** download: as an attachment. preview: a small copy for images in chat bubbles (full size otherwise). */
+export function mediaUrl(chatId: string, id: string, download = false, preview = false) {
+  const q = download ? "?download=1" : preview ? "?preview=1" : "";
+  return withAccount(`/api/media/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}${q}`);
 }
 
 export function timeOf(ts: number) {

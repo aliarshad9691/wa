@@ -27,6 +27,7 @@ import makeWASocket, {
 } from "baileys";
 import type Database from "better-sqlite3";
 import type { Kv, MessageRow } from "../db";
+import { savePreview } from "../previews";
 import { extFromMime, putMedia } from "../storage";
 import { fetchMedia } from "./media-download";
 import { parseMessage } from "./parse";
@@ -169,6 +170,8 @@ export class WhatsAppManager {
   private readonly db: Database.Database;
   private readonly kv: Kv;
   private readonly repo: Repo;
+  /** Folder holding app.db, wa-auth/ and previews/. */
+  private readonly dir: string;
   private readonly authDir: string;
   private readonly log: pino.Logger;
   sock: WASocket | null = null;
@@ -203,6 +206,7 @@ export class WhatsAppManager {
     this.db = ctx.db;
     this.kv = ctx.kv;
     this.repo = ctx.repo;
+    this.dir = ctx.dir;
     this.authDir = path.join(ctx.dir, "wa-auth");
     this.log = logger.child({ account: ctx.id });
     this.bus.setMaxListeners(100);
@@ -746,6 +750,7 @@ export class WhatsAppManager {
       const mime = (row.media_mime || "application/octet-stream").split(";")[0];
       const key = this.mediaKey(row, mime);
       await putMedia(key, buffer, row.media_mime || mime);
+      if (row.type === "image") await savePreview(this.dir, key, buffer); // chat bubbles load this, not the original
       this.repo.setMedia(chatId, id, { status: "ready", key, size: buffer.length });
     } catch (e) {
       this.log.warn({ err: (e as Error).message, code: (e as Boom).output?.statusCode, chatId, id }, "media download failed");
